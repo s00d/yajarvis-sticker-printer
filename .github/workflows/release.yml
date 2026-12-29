@@ -46,3 +46,33 @@ jobs:
           (cd dist && sha256sum -c SHA256SUMS)
           awk -v v="## $GITHUB_REF_NAME" '/^## /{on = index($0, v) == 1; next} on' CHANGELOG.md > notes.md
           gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --latest --notes-file notes.md
+
+  # Отдельная задача: сбой сборки под Android не задерживает пакеты для Linux-станций.
+  android:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup target add aarch64-linux-android
+      - name: Add the Android package to the release
+        run: |
+          tag=$GITHUB_REF_NAME
+          [ "$GITHUB_REF_TYPE" = tag ] || tag=v$(jq -r .version plugin.json)
+          # Только к релизу, собранному из этого же коммита.
+          git ls-remote origin "refs/tags/$tag*" | grep -q "^$GITHUB_SHA" || exit 0
+          gh release download "$tag" --pattern jarvis-plugin-arm64.zip --pattern 'SHA256SUMS*' --dir release
+          sh scripts/android.sh release/jarvis-plugin-arm64.zip
+          cp dist/jarvis-plugin-android-arm64.zip release/
+          cd release
+          files=jarvis-plugin-android-arm64.zip
+          for sums in SHA256SUMS*; do
+            [ -f "$sums" ] || continue
+            sed -i '/jarvis-plugin-android-arm64.zip/d' "$sums"
+            sha256sum jarvis-plugin-android-arm64.zip >> "$sums"
+            files="$files $sums"
+          done
+          gh release upload "$tag" $files --repo "$GITHUB_REPOSITORY" --clobber
